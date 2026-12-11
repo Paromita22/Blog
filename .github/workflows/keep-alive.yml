@@ -2,47 +2,51 @@ name: Supabase Keep-Alive
 
 on:
   schedule:
-    # Runs 3x/day at low-traffic hours (UTC): 03:00, 10:00, 18:00
+    # Runs once a day at 03:00 UTC (09:00 AM GMT+6)
     - cron: '0 3 * * *'
-    - cron: '0 10 * * *'
-    - cron: '0 18 * * *'
   workflow_dispatch: # Allows manual trigger from Actions tab
+
+# Gives the workflow permission to push an empty commit every 45 days
+permissions:
+  contents: write
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Query Supabase database (keep-alive)
         run: |
-          # Replace "keep_alive" below with the table you want to query.
           TABLE="keep_alive"
-
-          # Strip any trailing slash from the URL secret so we never end up
-          # with a double slash (e.g. ".co//rest/v1/...") which PostgREST
-          # rejects with a "PGRST125 Invalid path" error.
           RAW_URL="${{ secrets.SUPABASE_URL }}"
           CLEAN_URL="${RAW_URL%/}"
-          # If the secret already has /rest/v1 baked in, strip it so we
-          # don't end up appending it twice below.
           CLEAN_URL="${CLEAN_URL%/rest/v1}"
-
           echo "URL length (sanity check only): ${#CLEAN_URL}"
-
           HTTP_STATUS=$(curl -s -o response.json -w "%{http_code}" \
             -X GET "${CLEAN_URL}/rest/v1/${TABLE}?select=*&limit=1" \
             -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
             -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}" \
             -H "Cache-Control: no-cache")
-
           echo "HTTP status: $HTTP_STATUS"
           echo "Response body:"
           cat response.json
-
-          # Only treat 2xx as success. 401/403/404 etc. will fail the job
-          # instead of silently showing green.
           if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
             echo "::error::Supabase keep-alive request failed with status $HTTP_STATUS"
             exit 1
           fi
-
           echo "Keep-alive database query succeeded."
+
+      - name: Keep GitHub scheduled workflow alive (every 45 days)
+        run: |
+          LAST_COMMIT=$(git log -1 --format=%ct)
+          NOW=$(date +%s)
+          DIFF_DAYS=$(( (NOW - LAST_COMMIT) / 86400 ))
+          echo "Days since last commit: $DIFF_DAYS"
+          if [ "$DIFF_DAYS" -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: keep scheduled workflow active"
+            git push
+          fi
